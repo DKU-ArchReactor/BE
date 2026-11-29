@@ -1,4 +1,5 @@
 """Redis compilation cache with artifact TTL synchronization and graceful fallback."""
+import gzip
 import hashlib
 import json
 import uuid
@@ -108,4 +109,34 @@ def set_cached_compile(
             ex=COMPILE_CACHE_TTL_SECONDS,
         )
     except (RedisError, TypeError, ValueError):
+        pass
+
+
+def sim_cache_key(elf: bytes, mode: str, max_cycles: int) -> str:
+    digest = hashlib.sha256(elf).hexdigest()
+    return f"cache:sim:gz:{digest}:{mode}:{max_cycles}"
+
+
+def get_cached_simulation(elf: bytes, mode: str, max_cycles: int) -> bytes | None:
+    if not settings.REDIS_CACHE_ENABLED:
+        return None
+    client = get_redis()
+    if client is None:
+        return None
+    try:
+        return client.get(sim_cache_key(elf, mode, max_cycles))
+    except RedisError:
+        return None
+
+
+def set_cached_simulation(elf: bytes, mode: str, max_cycles: int, payload: bytes) -> None:
+    if not settings.REDIS_CACHE_ENABLED:
+        return
+    client = get_redis()
+    if client is None:
+        return
+    try:
+        compressed = gzip.compress(payload, compresslevel=4)
+        client.set(sim_cache_key(elf, mode, max_cycles), compressed, ex=COMPILE_CACHE_TTL_SECONDS)
+    except RedisError:
         pass

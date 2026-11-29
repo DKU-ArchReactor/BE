@@ -1,3 +1,4 @@
+import gzip
 import uuid
 import json
 import time
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.schemas.simulation import SimulationRequest, SimulationResponse
 from app.services.simulation_service import MAX_ELF, run_simulation
 from app.services.tutor import simulation_explanations
+from app.services import compile_cache
 from app.services.assistant.context import build_snapshot, store_snapshot
 
 router = APIRouter(prefix='/api/v1/simulation', tags=['simulation'])
@@ -61,6 +63,22 @@ async def simulate(body: SimulationRequest, request: Request,
         timings['s3-read'] = (time.perf_counter() - s3_start) * 1000
     except ValueError:
         raise HTTPException(413, 'ELF exceeds 256 KiB') from None
+    if not body.capture_assistant_context:
+        cache_start = time.perf_counter()
+        cached_sim = await run_in_threadpool(
+            compile_cache.get_cached_simulation, elf, body.mode, body.max_cycles
+        )
+        if cached_sim is not None:
+            timings['redis-sim-cache'] = (time.perf_counter() - cache_start) * 1000
+            timings['be-handler'] = (time.perf_counter() - handler_start) * 1000
+            headers = {
+                'Vary': 'Accept-Encoding',
+                'Server-Timing': ', '.join(f'{name};dur={duration:.3f}' for name, duration in timings.items()),
+            }
+            if 'gzip' in request.headers.get('accept-encoding', '').lower():
+                headers['Content-Encoding'] = 'gzip'
+                return Response(cached_sim, media_type='application/json', headers=headers)
+            return Response(gzip.decompress(cached_sim), media_type='application/json', headers=headers)
     result = await run_simulation(elf, body.mode, body.max_cycles, request.is_disconnected, timings=timings)
     result["tutor"] = await run_in_threadpool(
         simulation_explanations, result["result"], elf_bytes=elf
@@ -80,6 +98,10 @@ async def simulate(body: SimulationRequest, request: Request,
     encode_start = time.perf_counter()
     content = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
     timings['be-json-encode'] = (time.perf_counter() - encode_start) * 1000
+    if not body.capture_assistant_context:
+        await run_in_threadpool(
+            compile_cache.set_cached_simulation, elf, body.mode, body.max_cycles, content
+        )
     timings['be-handler'] = (time.perf_counter() - handler_start) * 1000
     return Response(content, media_type='application/json', headers={
         'Server-Timing': ', '.join(f'{name};dur={duration:.3f}' for name, duration in timings.items()),
