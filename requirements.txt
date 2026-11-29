@@ -18,3 +18,4 @@ pycparser==2.23
 
 openai==3.49.0
 httpx2==2.16.0
+redis==5.2.1

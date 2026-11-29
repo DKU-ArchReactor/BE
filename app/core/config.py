@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     AWS_ACCESS_KEY_ID: str | None = None
     AWS_SECRET_ACCESS_KEY: str | None = None
     S3_PRESIGN_EXPIRES_SECONDS: int = 300
+    REDIS_URL: str = ""
+    REDIS_CACHE_ENABLED: bool = True
 
     @field_validator("SOLID_LLM_BASE_URL")
     @classmethod

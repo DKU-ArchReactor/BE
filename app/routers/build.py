@@ -1,11 +1,11 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, get_current_user_optional
-from app.core.storage import presigned_get_url
+from app.core.storage import download_bytes, presigned_get_url
 from app.core.simulation_token import TOKEN_TTL_SECONDS, create_simulation_token
 from app.models.build import Build, BuildStatus
 from app.models.user import User
@@ -16,7 +16,7 @@ from app.schemas.build import (
     BasicCValidationRequest,
     BasicCValidationResponse,
 )
-from app.services import build_service, file_service
+from app.services import build_service, compile_cache, file_service
 from app.services.tutor import compile_explanations
 
 router = APIRouter(prefix="/api/v1/build", tags=["build"])
@@ -111,6 +111,10 @@ def _compile_from_file(
 
 
 def _compile_from_content(body: BuildCompileRequest) -> BuildCompileResponse:
+    cached = compile_cache.get_cached_compile(body)
+    if cached is not None:
+        return cached
+
     try:
         result = build_service.compile_source(
             content=body.content,
@@ -129,6 +133,26 @@ def _compile_from_content(body: BuildCompileRequest) -> BuildCompileResponse:
     assembly_key, binary_key = build_service.upload_compile_artifacts(
         prefix=prefix, result=result
     )
+    tutor_payload = (
+        compile_explanations(body.content, body.lang, result.assembly)
+        if result.status == BuildStatus.success and body.compile_profile == "rv32im"
+        else None
+    )
+
+    if result.status == BuildStatus.success:
+        compile_cache.set_cached_compile(
+            body,
+            artifact_id=artifact_id,
+            has_simulation_token=simulation_token is not None,
+            status_value=result.status.value,
+            assembly_key=assembly_key,
+            binary_key=binary_key,
+            log=result.log,
+            analysis=result.analysis,
+            analysis_error=result.analysis_error,
+            diagnostics=result.diagnostics or [],
+            tutor=tutor_payload,
+        )
 
     return BuildCompileResponse(
         build_id=None,
@@ -140,9 +164,17 @@ def _compile_from_content(body: BuildCompileRequest) -> BuildCompileResponse:
         log=result.log,
         analysis=result.analysis, analysis_error=result.analysis_error,
         diagnostics=result.diagnostics or [],
-        tutor=compile_explanations(body.content, body.lang, result.assembly)
-        if result.status == BuildStatus.success and body.compile_profile == "rv32im" else None,
+        tutor=tutor_payload,
     )
+
+
+@router.get("/artifact", summary="빌드 아티팩트 다운로드")
+def get_build_artifact(key: str = Query(...)):
+    if not key.startswith("builds/") or ".." in key:
+        raise HTTPException(400, "Invalid artifact key")
+    data = download_bytes(key, 2 * 1024 * 1024)
+    media_type = "text/plain; charset=utf-8" if key.endswith(".s") else "application/octet-stream"
+    return Response(content=data, media_type=media_type)
 
 
 def owned_build(db: Session, user: User, build_id: uuid.UUID) -> Build:

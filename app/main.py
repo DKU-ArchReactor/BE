@@ -1,7 +1,13 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
+from app.core.database import engine
+from app.core.redis_client import get_redis
 from app.models import user as _user_model  # noqa: F401 — register with Base.metadata
 from app.routers import auth as auth_router
 from app.routers import assistant as assistant_router
@@ -37,3 +43,33 @@ app.include_router(simulation_router.router)
 @app.get("/")
 async def health_check():
     return {"status": "ok", "app": settings.APP_NAME}
+
+
+@app.get("/api/v1/health")
+def api_health_check():
+    db_ok = False
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        db_ok = True
+    except SQLAlchemyError:
+        db_ok = False
+
+    redis_status = "disabled"
+    client = get_redis()
+    if client is not None:
+        try:
+            redis_status = "ok" if client.ping() else "error"
+        except RedisError:
+            redis_status = "error"
+
+    code = status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(
+        status_code=code,
+        content={
+            "status": "ok" if db_ok else "degraded",
+            "app": settings.APP_NAME,
+            "database": "ok" if db_ok else "error",
+            "redis": redis_status,
+        },
+    )
