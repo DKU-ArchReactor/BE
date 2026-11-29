@@ -73,9 +73,4 @@ jobs:
         run: docker build -f Dockerfile.prod -t archreactor-be:infra .
 
       - name: Trivy config scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: config
-          scan-ref: Dockerfile.prod
-          severity: CRITICAL,HIGH
-          exit-code: "1"
+        run: docker run --rm -v "${{ github.workspace }}:/work" -w /work aquasec/trivy:0.58.1 config --severity CRITICAL,HIGH --exit-code 1 Dockerfile.prod
